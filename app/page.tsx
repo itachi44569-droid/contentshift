@@ -258,8 +258,8 @@ export default function Home() {
       }
 
       // Currently streaming platform (open but not closed)
-      const opens = [...buf.matchAll(/\[PLATFORM:(\w+)\]/g)];
-      const closes = [...buf.matchAll(/\[\/PLATFORM\]/g)];
+      const opens = Array.from(buf.matchAll(/\[PLATFORM:(\w+)\]/g));
+      const closes = Array.from(buf.matchAll(/\[\/PLATFORM\]/g));
       if (opens.length > closes.length) {
         const last = opens[opens.length - 1];
         const id = last[1];
