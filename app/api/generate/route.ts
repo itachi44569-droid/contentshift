@@ -1,63 +1,116 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { NextRequest } from 'next/server';
 
-const client = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY,
-});
+const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
+const PLATFORM_GUIDES: Record<string, string> = {
+  instagram:
+    'INSTAGRAM: 100-150 word caption, strong hook first line, 3-5 emojis placed naturally, end with question or CTA, then 6-8 hashtags on new lines.',
+  tiktok:
+    'TIKTOK: Video hook script for first 3 seconds only, 50-70 words. Must stop the scroll. Open with "POV:", "Wait—", a shocking stat, or a bold claim. High energy, punchy.',
+  twitter:
+    'TWITTER: Thread of 5 tweets numbered (1/5 etc). Each tweet strictly under 280 characters. First tweet = irresistible hook. Last tweet = CTA. Separate tweets with "---".',
+  linkedin:
+    'LINKEDIN: 150-200 words. Punchy first line — no "excited to share." Share a specific insight. End with a thought-provoking question. No hashtags.',
+  email:
+    'EMAIL: Start with "Subject: " then a compelling subject line. New line. Then 120-150 word email opener that hooks and creates curiosity. Personal and conversational.',
+};
 
 export async function POST(req: NextRequest) {
   if (!process.env.ANTHROPIC_API_KEY) {
     return Response.json({ error: 'API key not configured' }, { status: 500 });
   }
 
+  let body: {
+    content: string;
+    contentType: string;
+    tone?: string;
+    audience?: string;
+    brandVoice?: string;
+    platforms?: string[];
+  };
+
   try {
-    const body = await req.json();
-    const { content, contentType } = body as { content: string; contentType: string };
+    body = await req.json();
+  } catch {
+    return Response.json({ error: 'Invalid request body' }, { status: 400 });
+  }
 
-    if (!content || content.trim().length < 10) {
-      return Response.json({ error: 'Please paste at least 10 characters of content.' }, { status: 400 });
-    }
+  const { content, contentType, tone, audience, brandVoice, platforms } = body;
 
-    const message = await client.messages.create({
+  if (!content || content.trim().length < 10) {
+    return Response.json({ error: 'Please enter at least 10 characters.' }, { status: 400 });
+  }
+
+  const enabledPlatforms = (platforms && platforms.length > 0)
+    ? platforms.filter(p => PLATFORM_GUIDES[p])
+    : Object.keys(PLATFORM_GUIDES);
+
+  const toneInstr = tone ? `\n\nWrite everything in a ${tone.toLowerCase()} tone.` : '';
+  const audienceInstr = audience ? `\nTarget audience: ${audience}.` : '';
+  const brandVoiceInstr = brandVoice
+    ? `\n\nBrand voice — match this writing style exactly:\n"""\n${brandVoice}\n"""`
+    : '';
+
+  const platformInstr = enabledPlatforms.map(p => PLATFORM_GUIDES[p]).join('\n\n');
+
+  const prompt = `You are ContentShift, an expert content repurposing AI.${toneInstr}${audienceInstr}${brandVoiceInstr}
+
+Transform this ${contentType}:
+${content.trim()}
+
+Generate content for these platforms: ${enabledPlatforms.join(', ')}.
+
+Use EXACTLY these markers with no other text outside them:
+
+[PLATFORM:instagram]
+content here
+[/PLATFORM]
+[PLATFORM:tiktok]
+content here
+[/PLATFORM]
+
+Platform guidelines:
+${platformInstr}
+
+IMPORTANT: Only output platform sections using the exact marker format shown. No intro text, no explanations.`;
+
+  try {
+    const stream = client.messages.stream({
       model: 'claude-sonnet-4-6',
-      max_tokens: 2048,
-      messages: [
-        {
-          role: 'user',
-          content: `You are ContentShift, a world-class content repurposing expert. Transform the following ${contentType} into highly engaging, platform-native content for each social platform.
-
-ORIGINAL CONTENT:
-${content}
-
-Generate platform-optimized content following these exact guidelines:
-
-INSTAGRAM: Conversational caption, 100-150 words, strong hook in first line, 3-5 emojis placed naturally within text, end with a question or CTA, then 6-8 relevant hashtags on new lines.
-
-TIKTOK: Video hook script for first 3 seconds only (50-70 words). Must STOP the scroll instantly. Open with one of: "POV:", "Wait—", a shocking stat, or a bold polarizing claim. High energy, punchy sentences.
-
-TWITTER: A thread of 5 tweets. Number each (1/5, 2/5, etc.). Each tweet strictly under 280 characters. First tweet = irresistible hook. Build tension across tweets. Last tweet = powerful CTA or insight. Separate tweets with the literal text "---".
-
-LINKEDIN: Professional but human post, 150-200 words. First line must be punchy and standalone (it's the preview). NO "I'm excited to share" or "Thrilled to announce." Share one specific insight or lesson. End with a thought-provoking question. No hashtags.
-
-EMAIL: Start with "Subject: " then a compelling subject line. New line. Then write a 120-150 word email opener that hooks the reader, creates curiosity, and makes them want to keep reading. Personal, conversational, feels like it's from a human.
-
-Return ONLY a valid JSON object with exactly these keys: "instagram", "tiktok", "twitter", "linkedin", "email". No markdown, no code fences, no extra text — pure JSON only.`,
-        },
-      ],
+      max_tokens: 2500,
+      messages: [{ role: 'user', content: prompt }],
     });
 
-    const raw = message.content[0].type === 'text' ? message.content[0].text : '';
+    const readable = new ReadableStream({
+      async start(controller) {
+        try {
+          for await (const chunk of stream) {
+            if (
+              chunk.type === 'content_block_delta' &&
+              chunk.delta.type === 'text_delta'
+            ) {
+              controller.enqueue(new TextEncoder().encode(chunk.delta.text));
+            }
+          }
+        } catch (err) {
+          controller.error(err);
+        } finally {
+          controller.close();
+        }
+      },
+    });
 
-    const match = raw.match(/\{[\s\S]*\}/);
-    if (!match) {
-      return Response.json({ error: 'Failed to parse AI response. Please try again.' }, { status: 500 });
-    }
-
-    const result = JSON.parse(match[0]);
-    return Response.json(result);
+    return new Response(readable, {
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        'X-Accel-Buffering': 'no',
+      },
+    });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    console.error('Generate error:', message);
+    const msg = err instanceof Error ? err.message : 'Unknown error';
+    console.error('Stream error:', msg);
     return Response.json({ error: 'Generation failed. Please try again.' }, { status: 500 });
   }
 }
