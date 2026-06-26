@@ -9,7 +9,7 @@ const PLATFORM_GUIDES: Record<string, string> = {
   tiktok:
     'TIKTOK: Video hook script for first 3 seconds only, 50-70 words. Must stop the scroll. Open with "POV:", "Wait—", a shocking stat, or a bold claim. High energy, punchy.',
   twitter:
-    'TWITTER: Thread of 5 tweets numbered (1/5 etc). Each tweet strictly under 280 characters. First tweet = irresistible hook. Last tweet = CTA. Separate tweets with "---".',
+    'TWITTER: Thread of 5-7 tweets, each numbered (1/, 2/, etc). Each tweet strictly under 280 characters. First tweet = irresistible hook. Last tweet = CTA. Separate tweets with "---".',
   linkedin:
     'LINKEDIN: 150-200 words. Punchy first line — no "excited to share." Share a specific insight. End with a thought-provoking question. No hashtags.',
   email:
@@ -42,22 +42,31 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: 'Please enter at least 10 characters.' }, { status: 400 });
   }
 
+  // Cap input length server-side to bound token usage / cost (client limit is bypassable).
+  const MAX_INPUT_CHARS = 24_000;
+  const safeContent = content.trim().slice(0, MAX_INPUT_CHARS);
+
+  // Whitelist tone so it can't be used for prompt injection of arbitrary instructions.
+  const ALLOWED_TONES = new Set(['casual', 'professional', 'funny', 'bold']);
+  const safeTone = tone && ALLOWED_TONES.has(tone.toLowerCase()) ? tone : undefined;
+
   const enabledPlatforms = (platforms && platforms.length > 0)
     ? platforms.filter(p => PLATFORM_GUIDES[p])
     : Object.keys(PLATFORM_GUIDES);
 
-  const toneInstr = tone ? `\n\nWrite everything in a ${tone.toLowerCase()} tone.` : '';
-  const audienceInstr = audience ? `\nTarget audience: ${audience}.` : '';
+  const toneInstr = safeTone ? `\n\nWrite everything in a ${safeTone.toLowerCase()} tone.` : '';
+  const audienceInstr = audience ? `\nTarget audience: ${audience.slice(0, 300)}.` : '';
   const brandVoiceInstr = brandVoice
-    ? `\n\nBrand voice — match this writing style exactly:\n"""\n${brandVoice}\n"""`
+    ? `\n\nBrand voice — match this writing style exactly:\n"""\n${brandVoice.slice(0, 4000)}\n"""`
     : '';
 
   const platformInstr = enabledPlatforms.map(p => PLATFORM_GUIDES[p]).join('\n\n');
+  const safeContentType = (contentType || 'content').slice(0, 60);
 
   const prompt = `You are ContentShift, an expert content repurposing AI.${toneInstr}${audienceInstr}${brandVoiceInstr}
 
-Transform this ${contentType}:
-${content.trim()}
+Transform this ${safeContentType}:
+${safeContent}
 
 Generate content for these platforms: ${enabledPlatforms.join(', ')}.
 

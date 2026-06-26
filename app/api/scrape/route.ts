@@ -2,6 +2,41 @@ import { NextRequest } from 'next/server';
 
 const YOUTUBE_PATTERN = /(?:youtube\.com\/watch\?v=|youtu\.be\/)([A-Za-z0-9_-]{11})/;
 
+// ─── SSRF protection ────────────────────────────────────────────────────────
+// Block requests to private / internal / cloud-metadata hosts.
+const BLOCKED_HOSTNAMES = new Set([
+  'localhost',
+  '127.0.0.1',
+  '0.0.0.0',
+  '::1',
+  'metadata.google.internal',
+]);
+
+function isBlockedHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (BLOCKED_HOSTNAMES.has(h)) return true;
+
+  // IPv4 private / loopback / link-local (incl. 169.254.169.254 metadata) ranges
+  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (m) {
+    const [a, b] = [parseInt(m[1]), parseInt(m[2])];
+    if (a === 10) return true;
+    if (a === 127) return true;
+    if (a === 0) return true;
+    if (a === 169 && b === 254) return true;          // link-local + metadata
+    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16/12
+    if (a === 192 && b === 168) return true;          // 192.168/16
+  }
+
+  // IPv6 loopback / unique-local / link-local
+  if (h === '::1' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80')) return true;
+
+  // Bare hostnames with no dot (internal services) — require a public TLD
+  if (!h.includes('.') && !h.includes(':')) return true;
+
+  return false;
+}
+
 export async function POST(req: NextRequest) {
   let url: string;
   try {
@@ -12,6 +47,20 @@ export async function POST(req: NextRequest) {
 
   if (!url || !url.startsWith('http')) {
     return Response.json({ error: 'Please enter a valid URL starting with http' }, { status: 400 });
+  }
+
+  // Validate + SSRF-guard the host before making any request.
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return Response.json({ error: 'Please enter a valid URL.' }, { status: 400 });
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return Response.json({ error: 'Only http and https URLs are supported.' }, { status: 400 });
+  }
+  if (isBlockedHost(parsed.hostname)) {
+    return Response.json({ error: 'That host is not allowed.' }, { status: 400 });
   }
 
   // YouTube: can't scrape video content — return helpful message
@@ -25,20 +74,46 @@ export async function POST(req: NextRequest) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
 
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; ContentShift/1.0; +https://contentshift-cyan.vercel.app)',
-        'Accept': 'text/html,application/xhtml+xml,text/plain',
-      },
-    });
+    // Follow redirects manually so we can re-validate each hop against SSRF.
+    let current = parsed.toString();
+    let res: Response | null = null;
+    for (let hop = 0; hop < 4; hop++) {
+      const r = await fetch(current, {
+        signal: controller.signal,
+        redirect: 'manual',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; ContentShift/1.0; +https://contentshift-cyan.vercel.app)',
+          'Accept': 'text/html,application/xhtml+xml,text/plain',
+        },
+      });
+      if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
+        const next = new URL(r.headers.get('location')!, current);
+        if ((next.protocol !== 'http:' && next.protocol !== 'https:') || isBlockedHost(next.hostname)) {
+          clearTimeout(timeout);
+          return Response.json({ error: 'That host is not allowed.' }, { status: 400 });
+        }
+        current = next.toString();
+        continue;
+      }
+      res = r;
+      break;
+    }
     clearTimeout(timeout);
 
+    if (!res) {
+      return Response.json({ error: 'Too many redirects.' }, { status: 400 });
+    }
     if (!res.ok) {
       return Response.json({ error: `Could not fetch URL (${res.status})` }, { status: 400 });
     }
 
-    const html = await res.text();
+    // Only parse HTML/text — avoid pulling large binaries.
+    const ctype = res.headers.get('content-type') || '';
+    if (ctype && !/text\/html|text\/plain|application\/xhtml/i.test(ctype)) {
+      return Response.json({ error: 'That URL did not return readable text content.' }, { status: 422 });
+    }
+
+    const html = (await res.text()).slice(0, 500_000);
 
     // Strip scripts, styles, and tags
     const text = html
