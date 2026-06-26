@@ -8,6 +8,19 @@ export const dynamic = 'force-dynamic';
 // Free model by default; override with OPENROUTER_MODEL without a code change.
 const MODEL = process.env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free';
 
+// Fallback chain: if the primary free model is rate-limited (429), OpenRouter
+// automatically tries the next available one. Override with OPENROUTER_MODELS.
+const FALLBACK_MODELS = (process.env.OPENROUTER_MODELS
+  ? process.env.OPENROUTER_MODELS.split(',').map(s => s.trim()).filter(Boolean)
+  : [
+      MODEL,
+      'deepseek/deepseek-chat-v3-0324:free',
+      'google/gemini-2.0-flash-exp:free',
+      'qwen/qwen-2.5-72b-instruct:free',
+      'mistralai/mistral-small-3.2-24b-instruct:free',
+      'meta-llama/llama-3.1-70b-instruct:free',
+    ]);
+
 const PLATFORM_GUIDES: Record<string, string> = {
   instagram:
     'INSTAGRAM: 100-150 word caption, strong hook first line, 3-5 emojis placed naturally, end with question or CTA, then 6-8 hashtags on new lines.',
@@ -102,12 +115,17 @@ ${platformInstr}
 IMPORTANT: Only output platform sections using the exact marker format shown. No intro text, no explanations.`;
 
   try {
-    const stream = await client.chat.completions.create({
-      model: MODEL,
+    // `models` is an OpenRouter extension (auto-fallback) not in the OpenAI types.
+    const params = {
+      model: FALLBACK_MODELS[0],
+      models: FALLBACK_MODELS,
       max_tokens: 2500,
       stream: true,
       messages: [{ role: 'user', content: prompt }],
-    });
+    };
+    const stream = (await client.chat.completions.create(params as never)) as unknown as AsyncIterable<{
+      choices?: Array<{ delta?: { content?: string } }>;
+    }>;
 
     const readable = new ReadableStream({
       async start(controller) {
