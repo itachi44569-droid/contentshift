@@ -410,7 +410,7 @@ export default function Home() {
         {/* ── Hero */}
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.05 }} className="text-center mb-10">
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.1 }} className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/[0.04] border border-white/10 text-xs text-white/45 mb-6">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" /> Powered by Claude AI • Streaming output
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" /> Free AI generation • Streaming output
           </motion.div>
           <h1 className="font-space-grotesk text-4xl sm:text-5xl md:text-6xl font-bold leading-[1.08] tracking-tight mb-4">
             <span className="text-white">One piece of content.</span><br />
@@ -724,7 +724,7 @@ export default function Home() {
 
         {/* ── Footer */}
         <footer className="mt-20 pt-8 border-t border-white/[0.05] text-center">
-          <p className="text-white/12 text-xs">ContentShift — Built with Claude AI by <a href="mailto:itachi44569@gmail.com" className="hover:text-white/30 transition-colors">Anjali</a></p>
+          <p className="text-white/12 text-xs">ContentShift — Built by <a href="mailto:itachi44569@gmail.com" className="hover:text-white/30 transition-colors">Anjali</a></p>
         </footer>
       </div>
 

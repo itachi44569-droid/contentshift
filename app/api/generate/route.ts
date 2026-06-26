@@ -1,7 +1,12 @@
-import Anthropic from '@anthropic-ai/sdk';
+import OpenAI from 'openai';
 import { NextRequest } from 'next/server';
 
-const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+// This route calls a live API and must never be statically evaluated at build.
+export const dynamic = 'force-dynamic';
+
+// OpenRouter is OpenAI-compatible — point the SDK at its base URL.
+// Free model by default; override with OPENROUTER_MODEL without a code change.
+const MODEL = process.env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free';
 
 const PLATFORM_GUIDES: Record<string, string> = {
   instagram:
@@ -17,9 +22,18 @@ const PLATFORM_GUIDES: Record<string, string> = {
 };
 
 export async function POST(req: NextRequest) {
-  if (!process.env.ANTHROPIC_API_KEY) {
+  if (!process.env.OPENROUTER_API_KEY) {
     return Response.json({ error: 'API key not configured' }, { status: 500 });
   }
+
+  const client = new OpenAI({
+    apiKey: process.env.OPENROUTER_API_KEY,
+    baseURL: 'https://openrouter.ai/api/v1',
+    defaultHeaders: {
+      'HTTP-Referer': 'https://contentshift-cyan.vercel.app',
+      'X-Title': 'ContentShift',
+    },
+  });
 
   let body: {
     content: string;
@@ -54,6 +68,10 @@ export async function POST(req: NextRequest) {
     ? platforms.filter(p => PLATFORM_GUIDES[p])
     : Object.keys(PLATFORM_GUIDES);
 
+  if (enabledPlatforms.length === 0) {
+    return Response.json({ error: 'Select at least one platform.' }, { status: 400 });
+  }
+
   const toneInstr = safeTone ? `\n\nWrite everything in a ${safeTone.toLowerCase()} tone.` : '';
   const audienceInstr = audience ? `\nTarget audience: ${audience.slice(0, 300)}.` : '';
   const brandVoiceInstr = brandVoice
@@ -62,6 +80,10 @@ export async function POST(req: NextRequest) {
 
   const platformInstr = enabledPlatforms.map(p => PLATFORM_GUIDES[p]).join('\n\n');
   const safeContentType = (contentType || 'content').slice(0, 60);
+
+  const markerExample = enabledPlatforms
+    .map(p => `[PLATFORM:${p}]\ncontent here\n[/PLATFORM]`)
+    .join('\n');
 
   const prompt = `You are ContentShift, an expert content repurposing AI.${toneInstr}${audienceInstr}${brandVoiceInstr}
 
@@ -72,12 +94,7 @@ Generate content for these platforms: ${enabledPlatforms.join(', ')}.
 
 Use EXACTLY these markers with no other text outside them:
 
-[PLATFORM:instagram]
-content here
-[/PLATFORM]
-[PLATFORM:tiktok]
-content here
-[/PLATFORM]
+${markerExample}
 
 Platform guidelines:
 ${platformInstr}
@@ -85,22 +102,20 @@ ${platformInstr}
 IMPORTANT: Only output platform sections using the exact marker format shown. No intro text, no explanations.`;
 
   try {
-    const stream = client.messages.stream({
-      model: 'claude-sonnet-4-6',
+    const stream = await client.chat.completions.create({
+      model: MODEL,
       max_tokens: 2500,
+      stream: true,
       messages: [{ role: 'user', content: prompt }],
     });
 
     const readable = new ReadableStream({
       async start(controller) {
+        const encoder = new TextEncoder();
         try {
           for await (const chunk of stream) {
-            if (
-              chunk.type === 'content_block_delta' &&
-              chunk.delta.type === 'text_delta'
-            ) {
-              controller.enqueue(new TextEncoder().encode(chunk.delta.text));
-            }
+            const text = chunk.choices?.[0]?.delta?.content;
+            if (text) controller.enqueue(encoder.encode(text));
           }
         } catch (err) {
           controller.error(err);
