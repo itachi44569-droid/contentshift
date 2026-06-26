@@ -17,6 +17,9 @@ interface HistoryItem {
 
 const FREE_DAILY_LIMIT = 3;
 
+// Your Gumroad product page. Override with NEXT_PUBLIC_GUMROAD_URL at deploy time.
+const GUMROAD_URL = process.env.NEXT_PUBLIC_GUMROAD_URL || 'https://gumroad.com';
+
 const CONTENT_TYPES = ['YouTube Script', 'Blog Post', 'Podcast Transcript', 'Article', 'Newsletter', 'Essay'];
 
 const TONES = ['Casual', 'Professional', 'Funny', 'Bold'];
@@ -154,6 +157,13 @@ function limitBarColor(count: number, limit: number): string {
   return 'bg-emerald-500';
 }
 
+const LICENSE_STORE = 'cs_license';
+
+function loadLicense(): string | null {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem(LICENSE_STORE);
+}
+
 // ─── Component ────────────────────────────────────────────────────────────────
 
 export default function Home() {
@@ -196,15 +206,70 @@ export default function Home() {
   const [showUpgrade, setShowUpgrade] = useState(false);
   const [gensToday, setGensToday] = useState(0);
 
+  // ── License / Pro
+  const [isPro, setIsPro] = useState(false);
+  const [licenseInput, setLicenseInput] = useState('');
+  const [licenseChecking, setLicenseChecking] = useState(false);
+  const [licenseError, setLicenseError] = useState<string | null>(null);
+
   const resultsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setGensToday(getGenerationsToday());
     setHistory(loadHistory());
+
+    // Restore Pro from a stored license, then re-validate in the background.
+    const stored = loadLicense();
+    if (stored) {
+      setIsPro(true);
+      fetch('/api/verify-license', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ licenseKey: stored }),
+      })
+        .then(r => r.json())
+        .then(d => {
+          if (!d.valid) { localStorage.removeItem(LICENSE_STORE); setIsPro(false); }
+        })
+        .catch(() => { /* offline — keep optimistic Pro */ });
+    }
   }, []);
 
+  const verifyLicense = async () => {
+    const key = licenseInput.trim();
+    if (!key || licenseChecking) return;
+    setLicenseChecking(true);
+    setLicenseError(null);
+    try {
+      const res = await fetch('/api/verify-license', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ licenseKey: key }),
+      });
+      const d = await res.json();
+      if (d.valid) {
+        localStorage.setItem(LICENSE_STORE, key);
+        setIsPro(true);
+        setShowUpgrade(false);
+        setLicenseInput('');
+        setError(null);
+      } else {
+        setLicenseError(d.error || 'License key not found.');
+      }
+    } catch {
+      setLicenseError('Could not verify right now. Try again.');
+    } finally {
+      setLicenseChecking(false);
+    }
+  };
+
+  const deactivateLicense = () => {
+    localStorage.removeItem(LICENSE_STORE);
+    setIsPro(false);
+  };
+
   const gensLeft = Math.max(0, FREE_DAILY_LIMIT - gensToday);
-  const limitHit = gensLeft === 0;
+  const limitHit = !isPro && gensLeft === 0;
 
   const activeContent =
     inputMode === 'url' ? scrapedContent :
@@ -396,14 +461,24 @@ export default function Home() {
             Content<span className="bg-gradient-to-r from-purple-400 to-cyan-400 bg-clip-text text-transparent">Shift</span>
           </span>
           <div className="flex items-center gap-2">
-            <div className={`hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs border ${limitHit ? 'bg-red-500/10 border-red-500/20 text-red-400' : gensLeft === 1 ? 'bg-yellow-500/10 border-yellow-500/20 text-yellow-400' : 'bg-white/[0.04] border-white/10 text-white/35'}`}>
-              <span className={`w-1.5 h-1.5 rounded-full ${limitHit ? 'bg-red-400' : 'bg-emerald-400'}`} />
-              {limitHit ? 'Limit reached' : `${gensLeft}/${FREE_DAILY_LIMIT} left today`}
-            </div>
+            {isPro ? (
+              <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs border border-purple-500/30 bg-purple-500/10 text-purple-300">
+                <span className="w-1.5 h-1.5 rounded-full bg-purple-400" /> ✦ Pro — Unlimited
+              </div>
+            ) : (
+              <div className={`hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs border ${limitHit ? 'bg-red-500/10 border-red-500/20 text-red-400' : gensLeft === 1 ? 'bg-yellow-500/10 border-yellow-500/20 text-yellow-400' : 'bg-white/[0.04] border-white/10 text-white/35'}`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${limitHit ? 'bg-red-400' : 'bg-emerald-400'}`} />
+                {limitHit ? 'Limit reached' : `${gensLeft}/${FREE_DAILY_LIMIT} left today`}
+              </div>
+            )}
             <button onClick={() => setShowHistory(s => !s)} className={`p-2 rounded-xl border transition-all ${showHistory ? 'bg-white/10 border-white/20 text-white' : 'bg-white/[0.04] border-white/10 text-white/35 hover:text-white/70'}`} title="History">
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
             </button>
-            <a href="https://gumroad.com" target="_blank" rel="noopener noreferrer" className="px-4 py-2 rounded-xl border border-white/10 bg-white/[0.04] text-white/55 hover:text-white hover:bg-white/[0.08] text-sm transition-all">Get Full Access →</a>
+            {isPro ? (
+              <button onClick={deactivateLicense} className="px-3 py-2 rounded-xl border border-white/10 bg-white/[0.04] text-white/35 hover:text-white/70 text-xs transition-all" title="Sign out of Pro on this device">Sign out</button>
+            ) : (
+              <button onClick={() => setShowUpgrade(true)} className="px-4 py-2 rounded-xl border border-white/10 bg-white/[0.04] text-white/55 hover:text-white hover:bg-white/[0.08] text-sm transition-all">Get Full Access →</button>
+            )}
           </div>
         </motion.nav>
 
@@ -654,10 +729,10 @@ export default function Home() {
                 })}
               </div>
 
-              {results && !isGenerating && (
+              {results && !isGenerating && !isPro && (
                 <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.35 }} className="text-center mt-10">
                   <p className="text-white/22 text-sm mb-3">Want unlimited generations + brand voice + bulk unlocked forever?</p>
-                  <a href="https://gumroad.com" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 px-6 py-3 rounded-xl border border-purple-500/25 bg-purple-500/[0.07] text-purple-300/80 hover:text-purple-200 hover:bg-purple-500/12 hover:border-purple-500/40 text-sm transition-all">
+                  <a href={GUMROAD_URL} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 px-6 py-3 rounded-xl border border-purple-500/25 bg-purple-500/[0.07] text-purple-300/80 hover:text-purple-200 hover:bg-purple-500/12 hover:border-purple-500/40 text-sm transition-all">
                     ✦ Get Full Access on Gumroad →
                   </a>
                 </motion.div>
@@ -734,13 +809,37 @@ export default function Home() {
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => setShowUpgrade(false)}>
             <motion.div initial={{ scale: 0.92, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.92, opacity: 0 }} onClick={e => e.stopPropagation()} className="bg-[#0F0F1A] border border-white/10 rounded-2xl p-8 max-w-sm w-full text-center shadow-2xl">
               <div className="text-4xl mb-4">✦</div>
-              <h2 className="font-space-grotesk text-xl font-bold mb-2">Daily limit reached</h2>
-              <p className="text-white/45 text-sm mb-6">You've used all {FREE_DAILY_LIMIT} free generations for today. Upgrade for unlimited generations, brand voice, bulk mode, and priority speed.</p>
-              <a href="https://gumroad.com" target="_blank" rel="noopener noreferrer" className="block w-full py-3 rounded-xl font-space-grotesk font-semibold text-white mb-3" style={{ background: 'linear-gradient(135deg, #7C3AED, #06B6D4)' }}>
+              <h2 className="font-space-grotesk text-xl font-bold mb-2">{limitHit ? 'Daily limit reached' : 'Unlock ContentShift Pro'}</h2>
+              <p className="text-white/45 text-sm mb-5">{limitHit ? `You've used all ${FREE_DAILY_LIMIT} free generations for today. ` : ''}Go Pro for <span className="text-white/70">unlimited generations</span>, brand voice, bulk mode &amp; priority speed.</p>
+              <a href={GUMROAD_URL} target="_blank" rel="noopener noreferrer" className="block w-full py-3 rounded-xl font-space-grotesk font-semibold text-white mb-5" style={{ background: 'linear-gradient(135deg, #7C3AED, #06B6D4)' }}>
                 Get Full Access →
               </a>
-              <button onClick={() => setShowUpgrade(false)} className="text-white/25 hover:text-white/55 text-sm transition-colors">
-                Come back tomorrow (resets at midnight)
+
+              {/* License unlock */}
+              <div className="pt-4 border-t border-white/[0.08] text-left">
+                <p className="text-white/35 text-xs mb-2 text-center">Already purchased? Enter your license key</p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={licenseInput}
+                    onChange={e => { setLicenseInput(e.target.value); setLicenseError(null); }}
+                    onKeyDown={e => e.key === 'Enter' && verifyLicense()}
+                    placeholder="XXXXXXXX-XXXXXXXX-..."
+                    className="flex-1 min-w-0 bg-white/[0.04] border border-white/10 rounded-xl px-3 py-2.5 text-white/80 placeholder-white/20 outline-none focus:border-purple-500/40 transition-colors text-sm"
+                  />
+                  <button onClick={verifyLicense} disabled={licenseChecking || !licenseInput.trim()} className="px-4 py-2.5 rounded-xl bg-white/[0.06] border border-white/10 text-white/70 hover:text-white hover:bg-white/[0.1] text-sm transition-all disabled:opacity-40 whitespace-nowrap">
+                    {licenseChecking ? '…' : 'Unlock'}
+                  </button>
+                </div>
+                <AnimatePresence>
+                  {licenseError && (
+                    <motion.p initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="text-red-400/80 text-xs mt-2 text-center">{licenseError}</motion.p>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              <button onClick={() => setShowUpgrade(false)} className="text-white/25 hover:text-white/55 text-sm transition-colors mt-5 inline-block">
+                {limitHit ? 'Come back tomorrow (resets at midnight)' : 'Maybe later'}
               </button>
             </motion.div>
           </motion.div>
